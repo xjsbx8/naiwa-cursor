@@ -1,0 +1,57 @@
+﻿type,file,size_px,frames,frame_duration_s,hotspot_x,hotspot_y
+Arrow,1x.png,32,1,0,0,0
+Arrow,2x.png,64,1,0,0,0
+Arrow,5x.png,160,1,0,0,0
+Arrow,10x.png,320,1,0,0,0
+Help,1x.png,32,1,0,0,0
+Help,2x.png,64,1,0,0,0
+Help,5x.png,160,1,0,0,0
+Help,10x.png,320,1,0,0,0
+Wait,strip_1x.png / frames_1x/,32,16,0.06666666666666667,0,0
+Wait,strip_2x.png / frames_2x/,64,16,0.06666666666666667,0,0
+Wait,strip_5x.png / frames_5x/,160,16,0.06666666666666667,0,0
+Wait,strip_10x.png / frames_10x/,320,16,0.06666666666666667,0,0
+Busy,strip_1x.png / frames_1x/,32,16,0.06666666666666667,16,16
+Busy,strip_2x.png / frames_2x/,64,16,0.06666666666666667,32,32
+Busy,strip_5x.png / frames_5x/,160,16,0.06666666666666667,80,80
+Busy,strip_10x.png / frames_10x/,320,16,0.06666666666666667,160,160
+Crosshair,1x.png,32,1,0,9,8
+Crosshair,2x.png,64,1,0,18,16
+Crosshair,5x.png,160,1,0,45,40
+Crosshair,10x.png,320,1,0,90,80
+IBeam,1x.png,32,1,0,10,16
+IBeam,2x.png,64,1,0,20,32
+IBeam,5x.png,160,1,0,50,80
+IBeam,10x.png,320,1,0,100,160
+Forbidden,1x.png,32,1,0,16,16
+Forbidden,2x.png,64,1,0,32,32
+Forbidden,5x.png,160,1,0,80,80
+Forbidden,10x.png,320,1,0,160,160
+Resize N-S,1x.png,32,1,0,16,16
+Resize N-S,2x.png,64,1,0,32,32
+Resize N-S,5x.png,160,1,0,80,80
+Resize N-S,10x.png,320,1,0,160,160
+Resize W-E,1x.png,32,1,0,16,16
+Resize W-E,2x.png,64,1,0,32,32
+Resize W-E,5x.png,160,1,0,80,80
+Resize W-E,10x.png,320,1,0,160,160
+Window NW-SE,1x.png,32,1,0,16,16
+Window NW-SE,2x.png,64,1,0,32,32
+Window NW-SE,5x.png,160,1,0,80,80
+Window NW-SE,10x.png,320,1,0,160,160
+Window NE-SW,1x.png,32,1,0,16,16
+Window NE-SW,2x.png,64,1,0,32,32
+Window NE-SW,5x.png,160,1,0,80,80
+Window NE-SW,10x.png,320,1,0,160,160
+Move,1x.png,32,1,0,13,12
+Move,2x.png,64,1,0,26,24
+Move,5x.png,160,1,0,65,60
+Move,10x.png,320,1,0,130,120
+Pointing,1x.png,32,1,0,6,1
+Pointing,2x.png,64,1,0,12,2
+Pointing,5x.png,160,1,0,30,5
+Pointing,10x.png,320,1,0,60,10
+Copy,1x.png,32,1,0,0,0
+Copy,2x.png,64,1,0,0,0
+Copy,5x.png,160,1,0,0,0
+Copy,10x.png,320,1,0,0,0
