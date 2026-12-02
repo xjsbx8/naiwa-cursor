@@ -472,7 +472,12 @@ def riff_list(kind: bytes, data: bytes) -> bytes:
 
 
 def ani_bytes(frames: list[bytes], n: int) -> bytes:
-    # n = 名义尺寸（取最小尺寸那一档）
+    """单个 .ani 里的每一帧只允许一张图。
+
+    Windows 的 ANI 解析器把每个 icon 块当作一张位图：把多尺寸 .cur 塞进帧里，
+    LoadCursorFromFile 会返回 err=6（句柄无效）。所以动画指针必须单尺寸，
+    不同尺寸各出一份文件，由安装脚本按系统指针大小挑一份。
+    """
     ani_header = ANIH.pack(ANIH.size, len(frames), len(frames), n, n, 32, 1, ANI_JIFFIES, 1)
     rate = struct.pack("<%dI" % len(frames), *([ANI_JIFFIES] * len(frames)))
     icons = b"".join(riff_chunk(b"icon", f) for f in frames)
@@ -480,17 +485,13 @@ def ani_bytes(frames: list[bytes], n: int) -> bytes:
     return RIFF_HEADER.pack(b"RIFF", len(body) + 4, b"ACON") + body
 
 
-def build_windows_state(key: str, sizes: list[int]) -> tuple[str, bytes]:
+def build_windows_state(key: str, n: int) -> tuple[str, bytes]:
+    """生成单尺寸的一份指针：静态 -> .cur（一张图），动画 -> .ani（每帧一张图）。"""
     hot = HOTSPOTS[key]
-    seq = frames(key)
-    per_size = []  # 每个尺寸一帧序列
-    for n in sizes:
-        per_size.append([scaled(m, n, hot) for m in seq])
-    single = len(seq) == 1
-    if single:
-        return key + ".cur", cur_bytes([fr[0] for fr in per_size])
-    ani_frames = [cur_bytes([per_size[s][f] for s in range(len(sizes))]) for f in range(len(seq))]
-    return key + ".ani", ani_bytes(ani_frames, sizes[0])
+    seq = [scaled(m, n, hot) for m in frames(key)]
+    if len(seq) == 1:
+        return key + ".cur", cur_bytes(seq)
+    return key + ".ani", ani_bytes([cur_bytes([fr]) for fr in seq], n)
 
 
 INF_ROLES = [  # 注册表值名, 文件名 —— 顺序即「指针方案」字符串的顺序
@@ -501,15 +502,28 @@ INF_ROLES = [  # 注册表值名, 文件名 —— 顺序即「指针方案」�
 ]
 FILES = {s[0]: s[0] + (".ani" if s[4] else ".cur") for s in STATES}
 
+# 每个文件对应的 SetSystemCursor 系统光标 ID（OCR_*）。NWPen 没有对应 ID，只能写注册表。
+OCR_ID = {
+    "arrow": 32512, "text": 32513, "wait": 32514, "precision": 32515,
+    "working": 32650, "help": 32651, "unavailable": 32648,
+    "size_ns": 32645, "size_we": 32644, "size_nwse": 32642, "size_nesw": 32643,
+    "move": 32646, "link": 32649,
+}
 
-def inf_text(sub: str) -> str:
-    cur_dir = f"Cursors\\{WIN_DIR_NAME}" + (f"\\{sub}" if sub else "")
+
+def scheme_name(n: int) -> str:
+    # 各尺寸共用同一个方案名，换尺寸重装时覆盖，不会在方案列表里堆一堆条目
+    return "Naiwa"
+
+
+def inf_text(n: int) -> str:
+    cur_dir = f"Cursors\\{WIN_DIR_NAME}\\{n}"
     wreg = "\n".join(
         f'HKCU,"Control Panel\\Cursors",{role},0x00020000,"%10%\\%CUR_DIR%\\{FILES[k]}"'
         for role, k in INF_ROLES)
     scheme = ",".join(f"%10%\\%CUR_DIR%\\{FILES[k]}" for _, k in INF_ROLES)
     names = "\n".join(FILES[k] for k in FILES)
-    return f"""; Naiwa Cursor  (sub: {sub or "all sizes"})
+    return f"""; Naiwa Cursor {n}px
 [Version]
 signature="$CHICAGO$"
 
@@ -532,47 +546,150 @@ HKCU,"Control Panel\\Cursors",,0x00020000,"%SCHEME_NAME%"
 
 [Strings]
 CUR_DIR     = "{cur_dir}"
-SCHEME_NAME = "Naiwa"
+SCHEME_NAME = "{scheme_name(n)}"
 """
 
 
-PS_APPLY = r'''# Naiwa Cursor - apply without administrator rights
+NATIVE = r"""Add-Type -Namespace Win32 -Name Cur -MemberDefinition @'
+[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern IntPtr LoadCursorFromFile(string lpFileName);
+[DllImport("user32.dll", SetLastError = true)]
+public static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+[DllImport("user32.dll", SetLastError = true)]
+public static extern IntPtr CopyIcon(IntPtr hIcon);
+[DllImport("user32.dll", SetLastError = true)]
+public static extern bool DestroyCursor(IntPtr hCursor);
+[DllImport("user32.dll", SetLastError = true)]
+public static extern bool SetSystemCursor(IntPtr hcur, uint id);
+[DllImport("user32.dll", SetLastError = true)]
+public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
+'@"""
+
+PS_APPLY = r"""# Naiwa Cursor - 安装（无需管理员权限）
+# 右键 -> 使用 PowerShell 运行；若被策略拦截，在该目录执行：
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1
+# 可选参数：
+#   -Size 48    指定尺寸（32/48/64/96/128），默认按系统「指针大小」自动选择
+#   -NoApply    只写注册表，不改当前会话的指针
+param(
+    [int]$Size = 0,
+    [switch]$NoApply
+)
 $ErrorActionPreference = 'Stop'
-$src = $PSScriptRoot
+$root  = $PSScriptRoot
+$sizes = @(32, 48, 64, 96, 128)
+$reg   = 'HKCU:\Control Panel\Cursors'
+
+# 1) 选尺寸：读系统「指针大小」设置（CursorBaseSize，默认 32）
+if ($Size -le 0) {
+    $cur  = Get-ItemProperty -Path $reg -ErrorAction SilentlyContinue
+    $base = 32
+    if ($cur -and ($cur.PSObject.Properties.Name -contains 'CursorBaseSize') -and $cur.CursorBaseSize) {
+        $base = [int]$cur.CursorBaseSize
+    }
+    $Size = $base
+}
+$pick = $sizes | Sort-Object { [math]::Abs($_ - $Size) } | Select-Object -First 1
+$src  = Join-Path $root "sizes\$pick"
+if (-not (Test-Path $src)) { throw "找不到尺寸目录：$src" }
+Write-Host "  系统指针基准 $Size px -> 使用 $pick px 素材" -ForegroundColor DarkGray
+
+# 2) 复制到用户目录
 $dst = Join-Path $env:LOCALAPPDATA 'NaiwaCursor'
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
-Get-ChildItem -Path $src -File | Where-Object { $_.Extension -in '.cur', '.ani' } | Copy-Item -Destination $dst -Force
+Get-ChildItem -Path $src -File |
+    Where-Object { $_.Extension -in '.cur', '.ani' } |
+    Copy-Item -Destination $dst -Force
 
+# 3) 写注册表（保证注销重登后仍是这套指针）
 $roles = [ordered]@{
 __ROLES__
 }
-$reg = 'HKCU:\Control Panel\Cursors'
+$files = [ordered]@{
+__FILES__
+}
 foreach ($k in $roles.Keys) { Set-ItemProperty -Path $reg -Name $k -Value (Join-Path $dst $roles[$k]) }
 $scheme = ($roles.Values | ForEach-Object { Join-Path $dst $_ }) -join ','
-Set-ItemProperty -Path $reg -Name 'Naiwa' -Value $scheme
+Set-ItemProperty -Path $reg -Name '__SCHEME__' -Value $scheme
 Set-ItemProperty -Path $reg -Name 'Scheme Source' -Value 1
-Set-Item -Path $reg -Value 'Naiwa'
+Set-Item -Path $reg -Value '__SCHEME__'
 
-Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);'
-[Win32.Native]::SystemParametersInfo(0x57, 0, [IntPtr]::Zero, 3) | Out-Null   # SPI_SETCURSORS
+if ($NoApply) {
+    Write-Host '  已写入注册表，注销重登后生效。' -ForegroundColor Yellow
+    return
+}
+
+# 4) 逐个角色调用 SetSystemCursor 立即生效
+#    SPI_SETCURSORS 在部分机器（远程会话、部分显卡驱动环境）会返回 False：
+#    注册表写进去了，但指针不动。所以这里以 SetSystemCursor 为准，SPI 只做兜底。
+__NATIVE__
+
+$ocr = [ordered]@{
+__OCR__
+}
+
+$ok = 0
+$fail = 0
+foreach ($name in $ocr.Keys) {
+    $file = Join-Path $dst $files[$name]
+    $h = [Win32.Cur]::LoadCursorFromFile($file)
+    if ($h -eq [IntPtr]::Zero) {
+        $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        Write-Host ("  [失败] {0} 加载失败 err={1}" -f $name, $err) -ForegroundColor Red
+        $fail++
+        continue
+    }
+    $copy = [Win32.Cur]::CopyIcon($h)
+    [void][Win32.Cur]::DestroyCursor($h)
+    # SetSystemCursor 接管句柄所有权并销毁，所以只传 copy，不要自己再 Destroy
+    if ($copy -eq [IntPtr]::Zero -or -not [Win32.Cur]::SetSystemCursor($copy, [uint32]$ocr[$name])) {
+        $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        Write-Host ("  [失败] {0} 设置失败 err={1}" -f $name, $err) -ForegroundColor Red
+        $fail++
+    } else {
+        $ok++
+    }
+}
+
+[void][Win32.Cur]::SystemParametersInfo(0x57, 0, [IntPtr]::Zero, 3)   # SPI_SETCURSORS，兜底
 
 Write-Host ''
-Write-Host '  奶蛙指针已应用！去桌面晃一晃鼠标看看。' -ForegroundColor Yellow
+if ($fail -eq 0) {
+    Write-Host ("  奶蛙指针已应用（{0} 个角色，{1}px）。去桌面晃一晃鼠标看看。" -f $ok, $pick) -ForegroundColor Yellow
+} else {
+    Write-Host ("  已应用 {0} 个，失败 {1} 个，详见上面的报错。" -f $ok, $fail) -ForegroundColor Yellow
+}
+Write-Host '  手写笔（NWPen）没有系统光标 ID，只写入了注册表，重启后由方案生效。' -ForegroundColor DarkGray
 Write-Host '  想换回系统默认：右键 restore.ps1 -> 使用 PowerShell 运行' -ForegroundColor DarkGray
 Write-Host ''
-'''
+"""
 
-PS_RESTORE = r'''# Naiwa Cursor - restore Windows default pointers
+PS_RESTORE = r"""# Naiwa Cursor - 还原为 Windows 默认指针
 $ErrorActionPreference = 'Stop'
 $reg = 'HKCU:\Control Panel\Cursors'
-$roles = '__ROLES__' -split ','
-foreach ($k in $roles) { Set-ItemProperty -Path $reg -Name $k -Value '' }
+$roleNames = '__ROLE_NAMES__' -split ','
+foreach ($k in $roleNames) { Set-ItemProperty -Path $reg -Name $k -Value '' }
 Set-ItemProperty -Path $reg -Name 'Scheme Source' -Value 0
 Set-Item -Path $reg -Value ''
-Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);'
-[Win32.Native]::SystemParametersInfo(0x57, 0, [IntPtr]::Zero, 3) | Out-Null
-Write-Host '已还原为系统默认指针（方案列表里仍保留 Naiwa，可随时切回）。' -ForegroundColor Yellow
-'''
+
+__NATIVE__
+
+# 用系统内置光标逐个还原（SPI_SETCURSORS 在部分机器上无效，不能只靠它）
+$defaults = [ordered]@{
+    32512 = 'Arrow'; 32513 = 'IBeam'; 32514 = 'Wait'; 32515 = 'Crosshair'
+    32650 = 'AppStarting'; 32651 = 'Help'; 32648 = 'No'; 32649 = 'Hand'
+    32645 = 'SizeNS'; 32644 = 'SizeWE'; 32642 = 'SizeNWSE'; 32643 = 'SizeNESW'; 32646 = 'SizeAll'
+}
+$ok = 0
+foreach ($id in $defaults.Keys) {
+    $h = [Win32.Cur]::LoadCursor([IntPtr]::Zero, [IntPtr][int]$id)
+    if ($h -eq [IntPtr]::Zero) { continue }
+    $copy = [Win32.Cur]::CopyIcon($h)
+    if ($copy -ne [IntPtr]::Zero -and [Win32.Cur]::SetSystemCursor($copy, [uint32]$id)) { $ok++ }
+}
+[void][Win32.Cur]::SystemParametersInfo(0x57, 0, [IntPtr]::Zero, 3)
+Write-Host ("  已还原 {0} 个系统指针。方案列表里仍保留 Naiwa，可随时切回。" -f $ok) -ForegroundColor Yellow
+"""
 
 
 def write_ps(path: Path, text: str):
@@ -581,29 +698,29 @@ def write_ps(path: Path, text: str):
 
 def export_windows() -> None:
     base = DIST / "windows"
-    # ① 自适应尺寸版：一个文件内含 32/48/64/96/128 五档
-    cur_all = base / "cursors"
-    cur_all.mkdir(parents=True, exist_ok=True)
-    for key in FILES:
-        name, blob = build_windows_state(key, WIN_SIZES)
-        (cur_all / name).write_bytes(blob)
-    (cur_all / "install.inf").write_text(inf_text(""), encoding="utf-16")
-    # ② 指定尺寸版：每档一个文件夹（备用，自适应版异常时使用）
+    # 每档尺寸一个独立目录：.cur 单图、.ani 每帧单图，都是 Windows 能直接加载的形态
     for n in WIN_SIZES:
         d = base / "sizes" / str(n)
         d.mkdir(parents=True, exist_ok=True)
         for key in FILES:
-            _, blob = build_windows_state(key, [n])
-            (d / FILES[key]).write_bytes(blob)
-        (d / "install.inf").write_text(inf_text(str(n)), encoding="utf-16")
-    # PowerShell 脚本
+            name, blob = build_windows_state(key, n)
+            (d / name).write_bytes(blob)
+        (d / "install.inf").write_text(inf_text(n), encoding="utf-16")
+
     roles = "\n".join(f"    {role} = '{FILES[k]}'" for role, k in INF_ROLES)
+    files = "\n".join(f"    '{k}' = '{FILES[k]}'" for k in FILES)
+    ocr = "\n".join(f"    '{k}' = {v}" for k, v in OCR_ID.items())
     role_names = ",".join(r for r, _ in INF_ROLES)
-    write_ps(cur_all / "apply.ps1", PS_APPLY.replace("__ROLES__", roles))
-    write_ps(base / "restore.ps1", PS_RESTORE.replace("__ROLES__", role_names))
+    write_ps(base / "install.ps1",
+             PS_APPLY.replace("__ROLES__", roles)
+                     .replace("__FILES__", files)
+                     .replace("__OCR__", ocr)
+                     .replace("__NATIVE__", NATIVE)
+                     .replace("__SCHEME__", "Naiwa"))
+    write_ps(base / "restore.ps1",
+             PS_RESTORE.replace("__NATIVE__", NATIVE).replace("__ROLE_NAMES__", role_names))
 
 
-# =============================================================== macOS 封装
 def export_macos() -> None:
     base = DIST / "macos"
     rows = [("type", "file", "size_px", "frames", "frame_duration_s", "hotspot_x", "hotspot_y")]

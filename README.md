@@ -9,8 +9,8 @@ A 15-state cursor theme for Windows and macOS, featuring a round yellow frog-lik
 ## 特点 / Features
 
 - **15 种状态**，覆盖 Windows 指针方案的全部常用角色，对应 macOS 的 Mousecape 类型
-- **多尺寸**：Windows 每个文件内含 32/48/64/96/128 五档，系统按当前指针大小自动选择，不会放大发虚
-- **原生清���**：箭头、圆环、I 形梁、十字、手形等几何部分用代码在 16 倍画布上绘制后缩放，每一档都是原生分辨率；热点按比例精确换算
+- **五档尺寸**：32 / 48 / 64 / 96 / 128 px 各出一套完整文件，安装脚本读取系统「指针大小」自动选档，不会放大发虚（`.ani` 受 Windows 解析器限制必须单尺寸，详见下面的说明）
+- **原生清晰**：箭头、圆环、I 形梁、十字、手形等几何部分用代码在 16 倍画布上绘制后缩放，每一档都是原生分辨率；热点按比例精确换算
 - **两个动画状态**：「后台运行」「忙碌等待」的圆环会旋转（16 帧，15 fps），`.ani` 文件
 - **零依赖安装**：Windows 附带 PowerShell 脚本，写入当前用户设置，不需要管理员权限，随时可还原
 
@@ -38,23 +38,30 @@ A 15-state cursor theme for Windows and macOS, featuring a round yellow frog-lik
 
 ### Windows
 
-方式一（推荐，无需管理员）：右键 `dist/windows/cursors/apply.ps1` →「使用 PowerShell 运行」。若脚本被策略拦截，在该目录打开 PowerShell：
+1. 解压后进入 `dist/windows/`，右键 `install.ps1` →「使用 PowerShell 运行」。被策略拦截的话，在该目录执行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\apply.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-脚本会：
+2. 脚本会做四件事：
+   - 读 `HKCU\Control Panel\Cursors` 的 `CursorBaseSize`（系统设置的「指针大小」，默认 32），从 `sizes/` 里挑最接近的一档，把文件复制到 `%LOCALAPPDATA%\NaiwaCursor`
+   - 写入 14 个角色值和 `Naiwa` 方案，注销重登后依然生效
+   - 用 `SetSystemCursor` 逐个角色立即生效（13 个角色，手写笔 NWPen 没有系统光标 ID，只写注册表）
+   - 最后调一次 `SystemParametersInfo(SPI_SETCURSORS)` 兜底
 
-1. 把 `.cur` / `.ani` 复制到 `%LOCALAPPDATA%\NaiwaCursor`
-2. 写入 `HKCU\Control Panel\Cursors` 的各个角色值和 `Naiwa` 方案
-3. 调用 `SystemParametersInfo(SPI_SETCURSORS)` 立即生效
+想要指定尺寸或只写注册表：
 
-还原：运行 `dist/windows/restore.ps1`，或在「鼠标属性 → 指针」里选回系统方案。
+```powershell
+.\install.ps1 -Size 48      # 强制用 48px 那一档
+.\install.ps1 -NoApply      # 只写注册表，不改当前会话
+```
 
-方式二（传统，需要管理员）：右键 `dist/windows/cursors/install.inf` →「安装」，然后在「控制面板 → 鼠标 → 指针」里选择 `Naiwa`。这种方式会出现在方案下拉列表中，方便来回切换。
+还原：运行 `dist/windows/restore.ps1`，它同样用 `SetSystemCursor` 逐个装回系统内置光标，不依赖 `SPI_SETCURSORS`。
 
-如果自适应尺寸版在你的系统上显示不正常，改用 `dist/windows/sizes/<尺寸>/` 下与你的指针大小一致的那一版。
+方式二（传统，需要管理员）：右键 `dist/windows/sizes/<尺寸>/install.inf` →「安装」，然后在「控制面板 → 鼠标 → 指针」里选 `Naiwa`。
+
+方式三（系统设置里直接选）：把某一档的 `.cur` / `.ani` 逐个指到鼠标属性 → 指针 → 浏览，手动替换。
 
 ### macOS
 
@@ -77,7 +84,7 @@ python3 tools/build.py     # 生成 dist/
 python3 tools/verify.py    # 自检，退出码 0 为通过
 ```
 
-`tools/verify.py` 会独立解析生成的 `.cur` / `.ani` / `.inf`，校验 DIB 头、数据长度、热点换算、帧数、rate 块、macOS 各尺寸与动画帧差异，共 1400 余项断言。
+`tools/verify.py` 会独立解析生成的 `.cur` / `.ani` / `.inf` 和两个 PowerShell 脚本，校验 DIB 头、数据长度、热点换算、帧数、rate 块、每帧是否单尺寸、OCR 常量映射、占位符是否替换干净、macOS 各尺寸与动画帧差异，共 1100 余项断言。
 
 要改构图：`tools/build.py` 顶部的 `STATES` / `HOTSPOTS` / `WIN_SIZES` / `MAC_SIZES` 控制状态表、热点与输出尺寸；每个状态的构图在对应的 `st_*` 函数里，坐标全部按 32 网格的逻辑单位书写。
 
@@ -87,13 +94,21 @@ python3 tools/verify.py    # 自检，退出码 0 为通过
 
 文件格式部分没有从零发明，参考了两个开源项目：
 
-- [ful1e5/clickgen](https://github.com/ful1e5/clickgen) —— `.cur` / `.ani` 的结构（ICONDIR + 条目 + 位图；RIFF ACON + anih + rate + LIST fram）和 `install.inf` 的注册表写法。本仓库改为 32 位 DIB 未压缩编码（与 Windows 自带指针一致，兼容性最好），并支持单文件多尺寸。
+- [ful1e5/clickgen](https://github.com/ful1e5/clickgen) —— `.cur` / `.ani` 的结构（ICONDIR + 条目 + 位图；RIFF ACON + anih + rate + LIST fram）和 `install.inf` 的注册表写法。本仓库改为 32 位 DIB 未压缩编码（与 Windows 自带指针一致，兼容性最好）。
 - [alexzielenski/Mousecape](https://github.com/alexzielenski/Mousecape) —— macOS 端「类型 × 尺寸」槽位模型与竖向雪碧图动画方式。
+
+## 两个踩过的坑 / Two real-world gotchas
+
+这两条是在 Windows 真机安装时踩出来的，已经修掉，记在这里免得后来者重复踩：
+
+1. **`.ani` 的每一帧只能放一张图。** 一开始想让动画指针也「自适应」，把 32/48/64/96/128 五档塞进同一个帧的 `.cur` 里，`LoadCursorFromFile` 直接返回 `err=6`（句柄无效）——Windows 的 ANI 解析器把每个 `icon` 块当成一张位图，不接受帧内多尺寸。现在每档尺寸各出一份单尺寸 `.ani`，由安装脚本挑一档。
+2. **`SystemParametersInfo(SPI_SETCURSORS)` 不可靠。** 在部分机器（远程会话、某些显卡驱动环境）上它返回 `False`：注册表写进去了，指针却纹丝不动。现在改成对 13 个角色逐个 `LoadCursorFromFile` + `CopyIcon` + `SetSystemCursor`，SPI 只做最后的兜底。
 
 ## 已知限制 / Known limitations
 
-- **没有在真实系统上验证过。** 生成环境是 Linux，构建时没有可用的 Windows / macOS 机器。已做的是结构级自检和 PIL 独立解码，格式符合规范，但实际显示效果请在目标机器上确认一次，有问题欢迎提 issue。
+- 已在 Windows（32px 指针、100% 缩放）真机验证过安装、切档与还原；其他缩放比例、macOS 端仍需你在自己的机器上确认一次。
 - 32px 下角色只能看出轮廓，48px 及以上才看得出表情。
+- 手写笔（NWPen）没有对应的系统光标 ID，`SetSystemCursor` 设不了它，只写注册表，重启后由方案生效。
 - 「不可用」在圆环上加了一道斜杠（原始设计只有圆环），为了让「禁止」含义一眼可辨；不想要的话删掉 `tools/build.py` 里 `st_unavailable` 的 `slash` 部分重新构建。
 - 「复制备用」在 Windows 上没有对应的系统指针角色，`copy.cur` 作为备用文件提供。
 

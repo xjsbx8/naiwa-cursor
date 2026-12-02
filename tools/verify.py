@@ -75,10 +75,13 @@ def parse_ani(data: bytes, name: str, sizes: list[int]):
     check(nframes == nsteps == len(icons) == B.ANI_FRAMES, f"{name}: 帧数 {len(icons)}")
     check(len(rates) == nframes and set(rates) == {B.ANI_JIFFIES}, f"{name}: rate 全为 {B.ANI_JIFFIES}/60 秒")
     check((cx, cy) == (sizes[0], sizes[0]), f"{name}: 名义尺寸 {cx}x{cy}")
+    # Windows 的 ANI 解析器不接受帧内多尺寸：每帧必须恰好一张 n x n 的图
+    check(len(sizes) == 1, f"{name}: .ani 只允许单尺寸，收到 {sizes}")
+    n = sizes[0]
     for f in icons:
         got = [(w, h) for w, h, _, _ in parse_cur(f, name)]
-        check(got == [(s, s) for s in sizes], f"{name}: 每帧包含全部尺寸档 {sizes}")
-        break  # 逐帧全量解析太啰嗦，其余帧只做结构校验
+        check(got == [(n, n)], f"{name}: 每帧恰含一张 {n}x{n} 图，实际 {got}")
+        break  # 逐帧全量解码太慢，其余帧下面只做结构校验
     for f in icons:
         struct.unpack_from("<HHH", f, 0)
     # 热点一致性：所有帧、所有尺寸热点相同
@@ -97,36 +100,47 @@ def parse_ani(data: bytes, name: str, sizes: list[int]):
 
 
 def main() -> int:
-    cur_all = B.DIST / "windows" / "cursors"
-    print("== 自适应尺寸版（.cur/.ani）")
-    for key, fname in B.FILES.items():
-        p = cur_all / fname
-        check(p.exists(), f"{fname} 存在")
-        data = p.read_bytes()
-        if fname.endswith(".cur"):
-            got = [(w, h) for w, h, _, _ in parse_cur(data, key)]
-            check(got == [(s, s) for s in B.WIN_SIZES], f"{fname}: 包含尺寸 {[g[0] for g in got]}")
-        else:
-            parse_ani(data, key, B.WIN_SIZES)
-    print("== 指定尺寸版")
+    print("== Windows 指针（按尺寸分档）")
     for n in B.WIN_SIZES:
         d = B.DIST / "windows" / "sizes" / str(n)
-        cnt = 0
         for key, fname in B.FILES.items():
-            data = (d / fname).read_bytes()
+            p = d / fname
+            check(p.exists(), f"sizes/{n}/{fname} 存在")
+            data = p.read_bytes()
             if fname.endswith(".cur"):
-                got = parse_cur(data, key)
-                check([g[0] for g in got] == [n], f"sizes/{n}/{fname}: 单尺寸 {n}")
+                got = [(w, h) for w, h, _, _ in parse_cur(data, key)]
+                check(got == [(n, n)], f"sizes/{n}/{fname}: 单尺寸 {n}，实际 {got}")
             else:
                 parse_ani(data, key, [n])
-            cnt += 1
         inf = (d / "install.inf").read_text(encoding="utf-16")
         check(f'Cursors\\{B.WIN_DIR_NAME}\\{n}"' in inf, f"sizes/{n}/install.inf 安装目录指向 {n} 档")
-    print("== install.inf（自适应版）")
-    inf = (cur_all / "install.inf").read_text(encoding="utf-16")
+        for role, key in B.INF_ROLES:
+            check(f",{role},0x00020000," in inf and f"\\{B.FILES[key]}\"" in inf,
+                  f"sizes/{n}/install.inf 注册 {role} -> {B.FILES[key]}")
+        check("[DefaultInstall]" in inf and inf.count("\n") > 20, f"sizes/{n}/install.inf 段落完整")
+        check(f'SCHEME_NAME = "Naiwa"' in inf, f"sizes/{n}/install.inf 方案名统一为 Naiwa")
+
+    print("== 安装脚本：SetSystemCursor 逐角色生效 + 自动选尺寸")
+    base = B.DIST / "windows"
+    inst = (base / "install.ps1").read_text(encoding="utf-8-sig")
+    for must in ("SetSystemCursor", "LoadCursorFromFile", "CopyIcon", "DestroyCursor",
+                 "CursorBaseSize", "sizes\\", "Set-Item", "-Size", "-NoApply"):
+        check(must in inst, f"install.ps1 含 {must}")
+    check(inst.count("SetSystemCursor") >= 2, "install.ps1 调用 SetSystemCursor")
+    check("SystemParametersInfo(0x57" in inst, "install.ps1 保留 SPI_SETCURSORS 兜底")
+    check(inst.count("__") == 0, "install.ps1 模板占位符已全部替换")
+    # OCR 常量齐全且与角色一一对应
+    for key, ocr in B.OCR_ID.items():
+        check(f"'{key}' = {ocr}" in inst, f"install.ps1 角色 {key} -> OCR {ocr}")
+    check(len(B.OCR_ID) == 13, f"OCR 映射 13 个角色（NWPen 无系统 ID），实际 {len(B.OCR_ID)}")
     for role, key in B.INF_ROLES:
-        check(f",{role},0x00020000," in inf and f"\\{B.FILES[key]}\"" in inf, f"inf 注册 {role} -> {B.FILES[key]}")
-    check(inf.count("\n") > 20 and "[DefaultInstall]" in inf, "inf 段落完整")
+        check(f"{role} = '{B.FILES[key]}'" in inst, f"install.ps1 注册表 {role} -> {B.FILES[key]}")
+
+    rest = (base / "restore.ps1").read_text(encoding="utf-8-sig")
+    for must in ("SetSystemCursor", "LoadCursor", "CopyIcon", "SystemParametersInfo(0x57"):
+        check(must in rest, f"restore.ps1 含 {must}")
+    check(rest.count("__") == 0, "restore.ps1 模板占位符已全部替换")
+
     print("== macOS PNG")
     mac = B.DIST / "macos"
     for key, _cn, _win, m, animated in B.STATES:
